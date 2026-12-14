@@ -32,3 +32,20 @@ username = ""
 password = ""
 from = "leptiq@example.com"
 security = "starttls"
+
+# Sign-in with an OpenID Connect provider (Entra ID, Keycloak...); see
+# docs/deployment.md. Anyone the provider authenticates gets an account.
+# [oidc]
+# enabled = true
+# name = "Contoso"                  # shown on the SSO screens
+# issuer = "https://login.microsoftonline.com/<tenant-id>/v2.0"
+# client_id = ""
+# client_secret = ""
+# scopes = ["openid", "profile", "email"]
+# subject_claim = "oid"             # Entra ID: "oid"; Keycloak: "sub"
+# username_claim = "preferred_username"
+# groups_claim = "groups"
+# admin_group = "<group object ID>" # members are instance admins
+# # "password": users choose a backup password (zero-knowledge).
+# # "server": the server keeps a per-user secret; NOT zero-knowledge.
+# key_mode = "password"

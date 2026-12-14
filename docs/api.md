@@ -35,8 +35,93 @@ locked with a secret the client generates. It returns `Token` (`pst_...`). The s
 | GET | `/auth/v4/sessions/forks/code/{code}` |
 | GET | `/auth/v4/sessions/forks/{selector}` |
 | GET | `/auth/sessions/forks/{selector}` |
-| PUT | `/core/v4/users/unlock` |
+| PUT | `/core/v4/users/unlock` (SRP proof, or `SsoReauthToken` for OIDC accounts) |
 | PUT | `/core/v4/users/lock` |
+| GET | `/auth/sso/{SSOChallengeToken}` (browser navigation, no app version) |
+| GET | `/auth/sso/callback` (OIDC redirect URI, no app version) |
+| GET, POST, DELETE | `/auth/v4/devices` |
+| GET, POST, DELETE | `/auth/v4/devices/{id}` |
+| POST | `/auth/v4/devices/{id}/associate` |
+| PUT | `/auth/v4/devices/{id}/reject` |
+| PUT | `/auth/v4/devices/{id}/admin` (always refused) |
+
+### Single sign-on (OIDC)
+
+With `[oidc] enabled = true`, accounts can sign in with an OpenID Connect
+provider using Proton's SSO API, so the unmodified account app works. An
+account is either a password (SRP) account or an OIDC account, never both.
+
+- `POST auth/v4/info` takes `{Username, Intent, ReauthScope?}`. `Intent` is
+  `Proton` (password, the default), `SSO` or `Auto`.
+  - OIDC account: `Auto`/`SSO` answer `{SSOChallengeToken}`; `Proton` fails
+    with code 8100 (switch to SSO).
+  - Password account: `SSO` fails with 8101 (switch to SRP).
+  - Unknown user: `SSO` answers `{SSOChallengeToken}` (the account is created
+    at the callback); `Auto` answers the usual SRP decoy, so usernames cannot
+    be probed. Without OIDC, `SSO` fails with 2011.
+  - No `Username` with a signed-in session (`ReauthScope`): re-authentication
+    of that session's user.
+- `GET auth/sso/{SSOChallengeToken}[?FinalRedirectBaseUrl=]` redirects to the
+  provider (authorization code flow, PKCE S256, nonce; `prompt=login` for a
+  re-authentication). `FinalRedirectBaseUrl` is kept only if its origin is
+  one of this instance's apps; the default is the account app.
+- `GET auth/sso/callback` exchanges the code, checks the ID token (signature
+  from the provider's JWKS, `iss`, `aud`, `exp`, `nonce`), finds or creates
+  the account, syncs its admin status, then redirects to
+  `<app>/sso/login#token=<SSOResponseToken>&uid=<UID>` (or `/sso/reauth`
+  with an `SsoReauthToken`). `uid` is the session that called `auth/info`,
+  omitted when there was none. Errors show a small HTML page.
+- `POST auth/v4` with `{SSOResponseToken, PersistentCookies}` signs in like
+  the SRP login (upgrading the caller's unauthenticated session) and answers
+  the same response without `ServerProof`. The token is single-use, expires
+  after 5 minutes, and only works from the session it was issued to. With
+  `key_mode = "server"` the response also has `LeptiqVaultSecret` (see
+  below). A refused token is a 422 with code 2011.
+- `SsoReauthToken` (single-use, 5 minutes, same user and session) can be put
+  in the JSON body of any request that needs the password scope, or sent to
+  `PUT core/v4/users/unlock`; an invalid one fails with 9107.
+- `User.Flags.sso` is `true` for OIDC accounts.
+- First sign-in key setup: `GET core/v4/members/me/unprivatize` answers a
+  private member (`PrivateIntent: true`), so the account app asks for a
+  backup password and calls `POST core/v4/keys/setup` with `EncryptedSecret`
+  (stored on the session's auth device, which becomes active) and `Auth` (an
+  SRP verifier of the backup password: stored, never used to sign in).
+  `core/v4/organizations` answers a placeholder organization named
+  `oidc.name` for OIDC accounts (the SSO screens show it) and `null` for
+  everyone else.
+
+Leptiq additions to Proton's shapes:
+
+| Where | Field | Meaning |
+|---|---|---|
+| `POST auth/v4` response | `LeptiqVaultSecret` | `key_mode = "server"` only: base64 of 32 random bytes, the same at every sign-in of the user. Clients use it as the backup password. |
+| `/.well-known/leptiq` | `Signup.Oidc` | `null`, or `{Name, KeyMode: "password" \| "server"}` |
+
+#### Auth devices
+
+`AuthDevice`: `{ID, State, Name, LocalizedClientName, Platform, CreateTime,
+ActivateTime, RejectTime, LastActivityTime, ActivationToken,
+ActivationAddressID, DeviceToken, ConfirmationCodeVersion}`. `State`: 0
+inactive, 1 active, 2 pending activation, 4 rejected, 5 signed out (active,
+but its session ended). `DeviceToken` is only returned when the device is
+created.
+
+- `POST auth/v4/devices` `{Name, ActivationToken?, ConfirmationCodeVersion}`:
+  a device of the calling session. With `ActivationToken` (the device secret
+  encrypted to the primary address key) it is pending activation and
+  `ActivationAddressID` is the primary address.
+- `POST auth/v4/devices/{id}` `{EncryptedSecret}`: activates the device. The
+  device's own session does this after unlocking with the backup password;
+  any other session of the user does it to approve the device.
+- `POST auth/v4/devices/{id}/associate` `{DeviceToken}`: binds the device to
+  the calling session and answers `{AuthDevice: {ID, EncryptedSecret}}`, or
+  10300 (not found), 10301 (not active yet), 10302 (wrong token), 10303
+  (rejected).
+- `PUT auth/v4/devices/{id}/reject`, `DELETE auth/v4/devices/{id}`,
+  `DELETE auth/v4/devices` (all but the caller's).
+- `PUT auth/v4/devices/{id}/admin` (ask an organization admin) is refused
+  with 2011: there is no admin approval, only the user's own devices.
+- Changes are core events: `AuthDevices: [{ID, Action, AuthDevice}]`.
 
 ## Core account API
 
@@ -104,6 +189,7 @@ locked with a secret the client generates. It returns `Token` (`pst_...`). The s
 | GET | `/core/v4/organizations` |
 | GET | `/core/v4/members` |
 | GET | `/core/v4/members/me` |
+| GET | `/core/v4/members/me/unprivatize` (private member, see SSO) |
 | GET | `/vpn/v1/location` |
 | GET | `/core/v4/notifications` |
 | POST | `/data/v1/stats` |
