@@ -140,31 +140,33 @@ pub async fn create_user(
         .or(req.referral_id.clone())
         .or(req.token_payment.clone())
         .or_else(|| {
+            // The account app's invite link (`/pre-invite/<selector>/<token>`).
+            let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+            (header("x-pm-human-verification-token-type") == Some("invite"))
+                .then(|| header("x-pm-human-verification-token"))
+                .flatten()
+                .map(String::from)
+        })
+        .or_else(|| {
             headers
                 .get("x-pm-invite")
                 .and_then(|v| v.to_str().ok())
                 .map(String::from)
         });
-    match state.config.signup {
-        SignupPolicy::Open => {}
-        SignupPolicy::Closed => {
-            return Err(ApiError::forbidden("Signups are disabled on this server"));
-        }
-        SignupPolicy::Invite => {
-            let code = invite
-                .clone()
-                .ok_or_else(|| ApiError::forbidden("An invite code is required"))?;
-            let res = sqlx::query(
-                "UPDATE signup_invites SET used_by = $1 WHERE code = $2 AND used_by IS NULL",
-            )
-            .bind("pending")
-            .bind(&code)
-            .execute(&state.db)
-            .await?;
-            if res.rows_affected() != 1 {
-                return Err(ApiError::forbidden("Invalid invite code"));
-            }
-        }
+    // No self-registration: an account needs an invite (OIDC accounts are
+    // created by OIDC sign-in, not here).
+    if state.config.signup == SignupPolicy::Closed {
+        return Err(ApiError::forbidden(
+            "This server does not accept invites; sign in with your organization's account",
+        ));
+    }
+    let code = invite
+        .clone()
+        .ok_or_else(|| ApiError::forbidden("An invite is required to create an account"))?;
+    if !crate::core::invites::is_valid(&state, &code).await? {
+        return Err(ApiError::forbidden(
+            "This invite is invalid, used or expired",
+        ));
     }
     let raw = req
         .username
@@ -210,6 +212,12 @@ pub async fn create_user(
             StatusCode::CONFLICT,
             code::USERNAME_TAKEN,
             "Username already used",
+        ));
+    }
+    // Claim the invite only now, so a taken username does not use it up.
+    if !crate::core::invites::claim(&state, &code).await? {
+        return Err(ApiError::forbidden(
+            "This invite is invalid, used or expired",
         ));
     }
     let id = new_id();
@@ -260,13 +268,7 @@ pub async fn create_user(
         product.on_address_created(&mut tx, &email).await?;
     }
     tx.commit().await?;
-    if let (SignupPolicy::Invite, Some(code)) = (state.config.signup, invite) {
-        sqlx::query("UPDATE signup_invites SET used_by = $1 WHERE code = $2")
-            .bind(&id)
-            .bind(&code)
-            .execute(&state.db)
-            .await?;
-    }
+    crate::core::invites::mark_used(&state, &code, &id).await?;
     Ok(ok(json!({ "User": user_json(&state, &id).await? })))
 }
 

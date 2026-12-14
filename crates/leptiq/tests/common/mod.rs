@@ -142,10 +142,13 @@ impl Client {
         )
         .unwrap();
         let v: proton_srp::SRPVerifierB64 = verifier.into();
+        let invite = leptiq_core::core::invites::create(&server.state, None, None, None)
+            .await
+            .unwrap();
         c.post(
             "core/v4/users",
             json!({
-                "Username": username, "Type": 1,
+                "Username": username, "Type": 1, "InviteCode": invite,
                 "Auth": { "Version": 4, "ModulusID": m["ModulusID"], "Salt": v.salt, "Verifier": v.verifier }
             }),
         )

@@ -8,8 +8,10 @@ database_url = "sqlite://data/leptiq.db?mode=rwc"
 public_url = "https://pass.example.com"
 # Users get addresses on this domain: <username>@<mail_domain>
 mail_domain = "example.com"
-# "open", "invite" (codes from `leptiq admin invite`) or "closed"
-signup = "open"
+# There is no self-registration. "invite": accounts need an invite link
+# (`leptiq admin invite [--email <address>]`); "closed": no invites, accounts
+# only come from OIDC sign-in.
+signup = "invite"
 require_app_version = true
 data_dir = "data"
 cors_origins = ["*"]

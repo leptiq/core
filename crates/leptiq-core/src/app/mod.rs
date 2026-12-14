@@ -54,7 +54,10 @@ impl AppState {
         db: Pool,
         products: Vec<Arc<dyn Product>>,
     ) -> anyhow::Result<Self> {
-        let modulus = SrpModulus::load(config.srp_modulus_file.as_deref())?;
+        let modulus = SrpModulus::load(
+            config.srp_modulus_file.as_deref(),
+            config.srp_modulus_key_file.as_deref(),
+        )?;
         let secret = if config.secret_key.is_empty() {
             load_or_create_secret(&db).await?
         } else {
@@ -142,7 +145,9 @@ pub fn build_router(state: AppState) -> Router {
     let api = api_routes(&state).layer(middleware::from_fn_with_state(state.clone(), app_version));
     // Proton's anti-abuse challenge iframe (served on `account-api.<domain>`);
     // loaded by a plain iframe, so it is outside the app-version check.
-    let mut router = Router::new().route(
+    // Server discovery, at the host root like every `.well-known` path.
+    let mut router = Router::new().route(crate::discovery::PATH, get(crate::discovery::discovery));
+    router = router.route(
         "/challenge/v4/html",
         get(|| async {
             (
@@ -236,10 +241,38 @@ async fn app_version(State(state): State<AppState>, req: Request, next: Next) ->
             _ => {}
         }
     }
+    if let Some(v) = req
+        .headers()
+        .get("x-pm-appversion")
+        .and_then(|v| v.to_str().ok())
+        && let Some(min) = too_old(&state.config, v)
+    {
+        // 5003 makes the official clients show their "update required" screen.
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            code::APP_VERSION_BAD,
+            format!("This app version is too old for this server; update to {min} or later"),
+        )
+        .into_response();
+    }
     next.run(req).await
 }
 
 fn valid_app_version(v: &str) -> bool {
     // e.g. "web-pass@1.20.0", "android-pass@1.2.3", "web-pass@1.20.0+beta", "Other"
     v.contains('@') || v == "Other" || v.starts_with('_')
+}
+
+/// The configured minimum version when `app_version` (`<client>@<version>`)
+/// is older than it.
+fn too_old<'a>(config: &'a Config, app_version: &str) -> Option<&'a str> {
+    let (client, version) = app_version.split_once('@')?;
+    let min = config.min_client_versions.get(client)?;
+    (parse_version(version)? < parse_version(min)?).then_some(min.as_str())
+}
+
+/// `1.44.0`, `1.44.0-beta.1`, `1.44.0+build` → `[1, 44, 0]`.
+fn parse_version(v: &str) -> Option<Vec<u64>> {
+    let core = v.split(['-', '+']).next()?;
+    core.split('.').map(|p| p.parse().ok()).collect()
 }

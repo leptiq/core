@@ -7,6 +7,21 @@ use proton_srp::{
 };
 use zeroize::Zeroizing;
 
+/// Fails unless `signed` is a clearsigned message with a valid signature by
+/// `armored_key`.
+fn check_signature(signed: &str, armored_key: &str) -> anyhow::Result<()> {
+    use pgp::composed::{CleartextSignedMessage, Deserializable, SignedPublicKey};
+    let (key, _) = SignedPublicKey::from_string(armored_key)
+        .map_err(|e| anyhow::anyhow!("srp_modulus_key_file: not an armored public key: {e}"))?;
+    let (msg, _) = CleartextSignedMessage::from_string(signed)
+        .map_err(|e| anyhow::anyhow!("srp_modulus_file: not a clearsigned message: {e}"))?;
+    if msg.verify(&key).is_ok() || key.public_subkeys.iter().any(|k| msg.verify(k).is_ok()) {
+        Ok(())
+    } else {
+        anyhow::bail!("srp_modulus_file is not signed by the key in srp_modulus_key_file")
+    }
+}
+
 /// The publicly known 2048-bit SRP modulus, clearsigned by Proton's modulus key.
 /// Official clients verify this signature, so serving it means clients need no
 /// key patching. The modulus is public, so reusing it is not a security issue.
@@ -15,6 +30,8 @@ pub const DEFAULT_SIGNED_MODULUS: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHa
 pub struct SrpModulus {
     pub id: String,
     pub signed: String,
+    /// The armored key that signed a custom modulus (`None` for Proton's).
+    signing_key: Option<String>,
     raw_b64: String,
 }
 
@@ -24,10 +41,24 @@ pub struct Challenge {
 }
 
 impl SrpModulus {
-    pub fn load(path: Option<&str>) -> anyhow::Result<Self> {
-        let signed = match path {
-            Some(p) => std::fs::read_to_string(p)?.replace("\r\n", "\n"),
-            None => DEFAULT_SIGNED_MODULUS.to_string(),
+    /// Loads Proton's modulus, or a custom clearsigned modulus together with
+    /// the public key that signed it (checked here, so clients that trust the
+    /// key can verify the modulus).
+    pub fn load(path: Option<&str>, key_path: Option<&str>) -> anyhow::Result<Self> {
+        let (signed, signing_key) = match (path, key_path) {
+            (None, None) => (DEFAULT_SIGNED_MODULUS.to_string(), None),
+            (Some(p), Some(k)) => {
+                let signed = std::fs::read_to_string(p)?.replace("\r\n", "\n");
+                let key = std::fs::read_to_string(k)?;
+                check_signature(&signed, &key)?;
+                (signed, Some(key.trim().to_string()))
+            }
+            (Some(_), None) => anyhow::bail!(
+                "srp_modulus_file needs srp_modulus_key_file: the public key that signed it"
+            ),
+            (None, Some(_)) => {
+                anyhow::bail!("srp_modulus_key_file is set without srp_modulus_file")
+            }
         };
         let raw = RawSRPModulus::new_with_pgp_modulus(&signed)
             .map_err(|e| anyhow::anyhow!("invalid SRP modulus: {e:?}"))?;
@@ -37,8 +68,14 @@ impl SrpModulus {
         Ok(Self {
             id,
             signed,
+            signing_key,
             raw_b64,
         })
+    }
+
+    /// The armored public key of a custom modulus, for server discovery.
+    pub fn custom_signing_key(&self) -> Option<&str> {
+        self.signing_key.as_deref()
     }
 
     fn raw(&self) -> RawSRPModulus {
@@ -80,5 +117,75 @@ impl SrpModulus {
         let mut server = ServerInteraction::restore(&self.raw(), &verifier, &state).ok()?;
         let proof = ServerClientProof::new(client_ephemeral, client_proof).ok()?;
         server.verify_proof(&proof).ok().map(|p| p.encode_b64())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pgp::composed::{
+        ArmorOptions, CleartextSignedMessage, KeyType, SecretKeyParamsBuilder, SignedSecretKey,
+    };
+    use pgp::types::Password;
+
+    fn key(name: &str) -> SignedSecretKey {
+        SecretKeyParamsBuilder::default()
+            .key_type(KeyType::Ed25519Legacy)
+            .can_certify(true)
+            .can_sign(true)
+            .primary_user_id(format!("{name} <{name}@example.test>"))
+            .build()
+            .unwrap()
+            .generate(rand::thread_rng())
+            .unwrap()
+    }
+
+    /// Proton's modulus, re-signed by `key`.
+    fn resigned_modulus(key: &SignedSecretKey) -> String {
+        let body = DEFAULT_SIGNED_MODULUS.lines().nth(3).unwrap();
+        CleartextSignedMessage::sign(
+            rand::thread_rng(),
+            body,
+            &key.primary_key,
+            &Password::empty(),
+        )
+        .unwrap()
+        .to_armored_string(ArmorOptions::default())
+        .unwrap()
+    }
+
+    fn write(dir: &tempfile::TempDir, name: &str, content: &str) -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path.display().to_string()
+    }
+
+    #[test]
+    fn custom_modulus_needs_its_signing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let signer = key("signer");
+        let modulus = write(&dir, "modulus.asc", &resigned_modulus(&signer));
+        let public = signer
+            .to_public_key()
+            .to_armored_string(ArmorOptions::default())
+            .unwrap();
+        let good = write(&dir, "good.asc", &public);
+        let other = key("other")
+            .to_public_key()
+            .to_armored_string(ArmorOptions::default())
+            .unwrap();
+        let bad = write(&dir, "bad.asc", &other);
+
+        let loaded = SrpModulus::load(Some(&modulus), Some(&good)).unwrap();
+        assert_eq!(loaded.custom_signing_key(), Some(public.trim()));
+        assert_eq!(loaded.id, SrpModulus::load(None, None).unwrap().id);
+
+        assert!(SrpModulus::load(Some(&modulus), Some(&bad)).is_err());
+        assert!(SrpModulus::load(Some(&modulus), None).is_err());
+        assert!(SrpModulus::load(None, Some(&good)).is_err());
+        assert_eq!(
+            SrpModulus::load(None, None).unwrap().custom_signing_key(),
+            None
+        );
     }
 }

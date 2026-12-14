@@ -32,3 +32,6 @@ webauthn-rs.workspace = true
 url.workspace = true
 lettre.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

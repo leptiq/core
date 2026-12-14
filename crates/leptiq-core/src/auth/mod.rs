@@ -3,6 +3,7 @@
 pub mod extract;
 pub mod forks;
 pub mod login;
+pub mod oidc;
 pub mod sessions;
 pub mod twofa;
 

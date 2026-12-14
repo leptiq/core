@@ -2,15 +2,16 @@
 
 use clap::Subcommand;
 
-use leptiq_core::{
-    AppState,
-    util::{new_token, now},
-};
+use leptiq_core::{AppState, core::invites};
 
 #[derive(Subcommand)]
 pub enum AdminCommand {
-    /// Create a single-use signup invite code (for `signup = "invite"`).
-    Invite,
+    /// Create a single-use signup invite. Prints its signup link; with
+    /// `--email`, sends the link (valid 7 days) through the `[smtp]` relay instead.
+    Invite {
+        #[arg(long)]
+        email: Option<String>,
+    },
     /// List users.
     Users,
     /// Grant or revoke admin rights.
@@ -27,14 +28,18 @@ pub enum AdminCommand {
 
 pub async fn run(state: &AppState, cmd: AdminCommand) -> anyhow::Result<()> {
     match cmd {
-        AdminCommand::Invite => {
-            let code = new_token(24);
-            sqlx::query("INSERT INTO signup_invites (code, created) VALUES ($1, $2)")
-                .bind(&code)
-                .bind(now())
-                .execute(&state.db)
-                .await?;
-            println!("{code}");
+        AdminCommand::Invite { email: None } => {
+            let code = invites::create(state, None, None, None)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            // The account app only takes invites as a link.
+            println!("{}", invites::link(state, &code));
+        }
+        AdminCommand::Invite { email: Some(email) } => {
+            invites::send(state, &email, None)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            println!("invite sent to {email}");
         }
         AdminCommand::Users => {
             let rows: Vec<(String, String, i64)> =

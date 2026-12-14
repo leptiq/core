@@ -1,56 +1,22 @@
 //! Outbound mail (verification codes, forwarded alias mail) and the header
 //! rewriting used when forwarding.
 
-use lettre::{
-    Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor, address::Envelope,
-    message::header::ContentType, transport::smtp::authentication::Credentials,
-};
+use leptiq_core::mail::{MailError, send_text, transport};
+use lettre::{Address, AsyncTransport, address::Envelope};
 
 use crate::app::AppState;
 
-fn transport(state: &AppState) -> Option<AsyncSmtpTransport<Tokio1Executor>> {
-    let c = &state.config.smtp;
-    if c.host.is_empty() {
-        return None;
-    }
-    let builder = match c.security.as_str() {
-        "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(&c.host).ok()?,
-        "none" => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&c.host),
-        _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&c.host).ok()?,
-    };
-    let builder = builder.port(c.port);
-    let builder = if c.username.is_empty() {
-        builder
-    } else {
-        builder.credentials(Credentials::new(c.username.clone(), c.password.clone()))
-    };
-    Some(builder.build())
-}
-
 /// Sends a mailbox verification code (or logs it when no relay is configured).
 pub async fn send_code(state: &AppState, to: &str, code: &str) {
-    let Some(t) = transport(state) else {
-        tracing::info!("verification code for {to}: {code} (no SMTP relay configured)");
-        return;
-    };
-    let msg = Message::builder()
-        .from(match state.config.smtp.from.parse() {
-            Ok(f) => f,
-            Err(_) => return,
-        })
-        .to(match to.parse() {
-            Ok(t) => t,
-            Err(_) => return,
-        })
-        .subject("Your mailbox verification code")
-        .header(ContentType::TEXT_PLAIN)
-        .body(format!(
-            "Your verification code is: {code}\n\nIf you did not request this, ignore this email.\n"
-        ));
-    if let Ok(m) = msg
-        && let Err(e) = t.send(m).await
-    {
-        tracing::warn!("failed to send verification code: {e}");
+    let body = format!(
+        "Your verification code is: {code}\n\nIf you did not request this, ignore this email.\n"
+    );
+    match send_text(state, to, "Your mailbox verification code", body).await {
+        Ok(()) => {}
+        Err(MailError::NoRelay) => {
+            tracing::info!("verification code for {to}: {code} (no SMTP relay configured)")
+        }
+        Err(e) => tracing::warn!("failed to send verification code: {e}"),
     }
 }
 

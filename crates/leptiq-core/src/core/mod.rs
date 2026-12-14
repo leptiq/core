@@ -2,6 +2,7 @@
 
 pub mod addresses;
 pub mod events;
+pub mod invites;
 pub mod keys;
 pub mod misc;
 pub mod pgp;
@@ -18,6 +19,8 @@ use crate::app::AppState;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/leptiq/v1/admin/invites", post(invites::send_invite))
+        .route("/core/v4/invites/check", post(invites::check))
         .route(
             "/core/v4/users",
             get(users::get_user).post(users::create_user),
