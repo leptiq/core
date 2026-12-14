@@ -14,12 +14,17 @@ pub enum AdminCommand {
     },
     /// List users.
     Users,
-    /// Grant or revoke admin rights.
+    /// Grant or revoke admin rights (`--admin=false`). For OIDC accounts this
+    /// overrides `oidc.admin_group` until `clear-admin-override`.
     SetAdmin {
         username: String,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
+              num_args = 0..=1, default_missing_value = "true")]
         admin: bool,
     },
+    /// Let an OIDC account's admin rights follow `oidc.admin_group` again
+    /// (applied at its next sign-in).
+    ClearAdminOverride { username: String },
     /// Delete a user and all their data.
     DeleteUser { username: String },
     /// Print the SRP modulus in use.
@@ -42,17 +47,36 @@ pub async fn run(state: &AppState, cmd: AdminCommand) -> anyhow::Result<()> {
             println!("invite sent to {email}");
         }
         AdminCommand::Users => {
-            let rows: Vec<(String, String, i64)> =
-                sqlx::query_as("SELECT id, name, is_admin FROM users ORDER BY created")
-                    .fetch_all(&state.db)
-                    .await?;
-            for (id, name, admin) in rows {
-                println!("{name}\t{id}{}", if admin != 0 { "\tadmin" } else { "" });
+            let rows: Vec<(String, String, i64, Option<i64>, Option<String>)> = sqlx::query_as(
+                "SELECT id, name, is_admin, admin_override, oidc_subject FROM users ORDER BY created",
+            )
+            .fetch_all(&state.db)
+            .await?;
+            for (id, name, admin, admin_override, oidc) in rows {
+                let mut line = format!("{name}\t{id}");
+                if admin != 0 {
+                    line.push_str("\tadmin");
+                }
+                if admin_override.is_some() {
+                    line.push_str("\t(set by hand)");
+                }
+                if oidc.is_some() {
+                    line.push_str("\toidc");
+                }
+                println!("{line}");
             }
         }
         AdminCommand::SetAdmin { username, admin } => {
-            let res = sqlx::query("UPDATE users SET is_admin = $1 WHERE name = $2")
-                .bind(admin as i64)
+            let res =
+                sqlx::query("UPDATE users SET is_admin = $1, admin_override = $1 WHERE name = $2")
+                    .bind(admin as i64)
+                    .bind(username.to_lowercase())
+                    .execute(&state.db)
+                    .await?;
+            anyhow::ensure!(res.rows_affected() == 1, "no such user");
+        }
+        AdminCommand::ClearAdminOverride { username } => {
+            let res = sqlx::query("UPDATE users SET admin_override = NULL WHERE name = $1")
                 .bind(username.to_lowercase())
                 .execute(&state.db)
                 .await?;

@@ -38,6 +38,7 @@ pub async fn get(
     let mut user_changed = false;
     let mut settings_changed = false;
     let mut addresses = std::collections::BTreeMap::new();
+    let mut devices = std::collections::BTreeSet::new();
     for e in &evs {
         match e.kind.as_str() {
             kind::USER => user_changed = true,
@@ -45,6 +46,11 @@ pub async fn get(
             kind::ADDRESS => {
                 if let Some(t) = &e.target_id {
                     addresses.insert(t.clone(), true);
+                }
+            }
+            kind::AUTH_DEVICE => {
+                if let Some(t) = &e.target_id {
+                    devices.insert(t.clone());
                 }
             }
             kind::ADDRESS_DELETED => {
@@ -75,6 +81,16 @@ pub async fn get(
             }
         }
         out["Addresses"] = Value::Array(list);
+    }
+    if !devices.is_empty() {
+        let mut list = vec![];
+        for id in devices {
+            match crate::auth::devices::device_json(&state, &user.user_id, &id).await? {
+                Some(d) => list.push(json!({ "ID": id, "Action": 2, "AuthDevice": d })),
+                None => list.push(json!({ "ID": id, "Action": 0 })),
+            }
+        }
+        out["AuthDevices"] = Value::Array(list);
     }
     // Let Pass clients know something Pass-related changed.
     if evs

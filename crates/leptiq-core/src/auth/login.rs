@@ -9,7 +9,7 @@ use crate::{
     app::AppState,
     error::{ApiError, ApiResult, code},
     srp::Challenge,
-    util::{now, ok},
+    util::{now, ok, ok_empty},
 };
 
 /// Credentials row used for SRP.
@@ -19,14 +19,19 @@ pub struct SrpUser {
     pub version: i64,
     pub salt: String,
     pub verifier: String,
+    /// The account signs in with OIDC: SRP is always refused.
+    pub oidc: bool,
 }
 
 /// Finds a user by username or by one of their addresses.
 pub async fn find_user(state: &AppState, username: &str) -> ApiResult<Option<SrpUser>> {
     let username = username.trim().to_lowercase();
-    let row: Option<(String, String, i64, String, String)> = if username.contains('@') {
+    #[allow(clippy::type_complexity)]
+    let row: Option<(String, String, i64, String, String, Option<String>)> = if username
+        .contains('@')
+    {
         sqlx::query_as(
-            "SELECT u.id, u.name, u.srp_version, u.srp_salt, u.srp_verifier FROM users u \
+            "SELECT u.id, u.name, u.srp_version, u.srp_salt, u.srp_verifier, u.oidc_subject FROM users u \
              JOIN addresses a ON a.user_id = u.id WHERE a.email = $1 AND u.pat_owner_id IS NULL",
         )
         .bind(&username)
@@ -40,20 +45,23 @@ pub async fn find_user(state: &AppState, username: &str) -> ApiResult<Option<Srp
         None => {
             let local = username.split('@').next().unwrap_or_default().to_string();
             sqlx::query_as(
-                "SELECT id, name, srp_version, srp_salt, srp_verifier FROM users WHERE name = $1 AND pat_owner_id IS NULL",
+                "SELECT id, name, srp_version, srp_salt, srp_verifier, oidc_subject FROM users WHERE name = $1 AND pat_owner_id IS NULL",
             )
             .bind(&local)
             .fetch_optional(&state.db)
             .await?
         }
     };
-    Ok(row.map(|(id, name, version, salt, verifier)| SrpUser {
-        id,
-        name,
-        version,
-        salt,
-        verifier,
-    }))
+    Ok(
+        row.map(|(id, name, version, salt, verifier, oidc)| SrpUser {
+            id,
+            name,
+            version,
+            salt,
+            verifier,
+            oidc: oidc.is_some(),
+        }),
+    )
 }
 
 /// Stores a server challenge and returns its SRPSession id.
@@ -140,6 +148,34 @@ fn decoy(state: &AppState, username: &str) -> (String, String) {
 #[serde(rename_all = "PascalCase")]
 pub struct InfoReq {
     pub username: Option<String>,
+    /// `Proton` (password), `SSO` or `Auto` (whatever the account uses).
+    pub intent: Option<String>,
+    /// Re-authentication of the signed-in session (`password`, `locked`).
+    pub reauth_scope: Option<String>,
+}
+
+fn switch_to_sso() -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        code::AUTH_SWITCH_TO_SSO,
+        "This account signs in with single sign-on",
+    )
+}
+
+fn switch_to_srp() -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        code::AUTH_SWITCH_TO_SRP,
+        "This account signs in with a password",
+    )
+}
+
+fn sso_disabled() -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        code::NOT_ALLOWED,
+        "Single sign-on is not available on this server",
+    )
 }
 
 pub async fn info(
@@ -147,12 +183,14 @@ pub async fn info(
     headers: axum::http::HeaderMap,
     Json(req): Json<InfoReq>,
 ) -> ApiResult<Json<Value>> {
+    let session = super::extract::load_session(&headers, &state).await.ok();
+    let intent = req.intent.as_deref().unwrap_or("Proton");
     let mut username = req.username.unwrap_or_default();
     // Re-authentication (`ReauthScope`) sends no username: it is the
     // signed-in session's own user.
+    let mut reauth_user = None;
     if username.is_empty()
-        && let Ok(session) = super::extract::load_session(&headers, &state).await
-        && let Some(user_id) = session.user_id
+        && let Some(user_id) = session.as_ref().and_then(|s| s.user_id.clone())
     {
         let row: Option<(String,)> = sqlx::query_as("SELECT name FROM users WHERE id = $1")
             .bind(&user_id)
@@ -160,9 +198,59 @@ pub async fn info(
             .await?;
         if let Some((name,)) = row {
             username = name;
+            reauth_user = Some(user_id);
         }
     }
     let user = find_user(&state, &username).await?;
+    let oidc_enabled = state.config.oidc.enabled;
+    // An unauthenticated session signing in: the SSO result comes back to it.
+    let login_uid = session
+        .as_ref()
+        .filter(|s| s.user_id.is_none())
+        .map(|s| s.uid.clone());
+    let sso_login = match (&user, intent) {
+        (Some(u), _) if u.oidc => {
+            if intent == "Proton" {
+                return Err(switch_to_sso());
+            }
+            if !oidc_enabled {
+                return Err(sso_disabled());
+            }
+            true
+        }
+        (Some(_), "SSO") => return Err(switch_to_srp()),
+        (None, "SSO") if !username.is_empty() || reauth_user.is_none() => {
+            if !oidc_enabled {
+                return Err(sso_disabled());
+            }
+            true
+        }
+        _ => false,
+    };
+    if sso_login {
+        let token = match (&reauth_user, &user) {
+            (Some(reauth), Some(u)) if *reauth == u.id => {
+                let uid = session.as_ref().map(|s| s.uid.as_str());
+                super::oidc::create_challenge(
+                    &state,
+                    super::oidc::PURPOSE_REAUTH,
+                    Some(reauth),
+                    uid,
+                )
+                .await?
+            }
+            _ => {
+                super::oidc::create_challenge(
+                    &state,
+                    super::oidc::PURPOSE_LOGIN,
+                    None,
+                    login_uid.as_deref(),
+                )
+                .await?
+            }
+        };
+        return Ok(ok(json!({ "SSOChallengeToken": token })));
+    }
     let (version, salt, verifier, twofa) = match &user {
         Some(u) => (
             u.version,
@@ -199,15 +287,19 @@ pub async fn modulus(State(state): State<AppState>) -> Json<Value> {
 #[serde(rename_all = "PascalCase")]
 pub struct AuthReq {
     pub username: Option<String>,
-    pub client_ephemeral: String,
-    pub client_proof: String,
+    pub client_ephemeral: Option<String>,
+    pub client_proof: Option<String>,
     #[serde(rename = "SRPSession")]
-    pub srp_session: String,
+    pub srp_session: Option<String>,
+    /// OIDC sign-in: the token the SSO callback handed to the client.
+    #[serde(rename = "SSOResponseToken")]
+    pub sso_response_token: Option<String>,
     pub persistent_cookies: Option<i64>,
     pub two_factor_code: Option<String>,
 }
 
 /// Checks an SRP proof for a challenge; returns (user, server proof).
+/// Accounts that sign in with OIDC have no password: always refused.
 pub async fn verify_srp(
     state: &AppState,
     purpose: &str,
@@ -218,6 +310,7 @@ pub async fn verify_srp(
     let (username, challenge) = take_challenge(state, srp_session, purpose).await?;
     let user = find_user(state, &username)
         .await?
+        .filter(|u| !u.oidc)
         .ok_or_else(wrong_password)?;
     let proof = state
         .modulus
@@ -226,19 +319,56 @@ pub async fn verify_srp(
     Ok((user, proof))
 }
 
+fn sso_refused(message: &str) -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, code::NOT_ALLOWED, message)
+}
+
+/// `POST auth/v4`: sign in with an SRP proof, or with the `SSOResponseToken`
+/// of an OIDC sign-in.
 pub async fn auth(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Json(req): Json<AuthReq>,
 ) -> ApiResult<axum::response::Response> {
-    let (user, server_proof) = verify_srp(
-        &state,
-        "login",
-        &req.srp_session,
-        &req.client_ephemeral,
-        &req.client_proof,
-    )
-    .await?;
+    let persistent = req.persistent_cookies == Some(1);
+    // Web clients log in from an unauthenticated session and keep using it.
+    let unauth = match super::extract::load_session(&headers, &state).await {
+        Ok(s) if s.user_id.is_none() => Some(s),
+        _ => None,
+    };
+    if let Some(token) = req.sso_response_token.as_deref() {
+        if !state.config.oidc.enabled {
+            return Err(sso_disabled());
+        }
+        let (user_id, bound_uid) =
+            super::oidc::take_token(&state, token, super::oidc::PURPOSE_LOGIN)
+                .await?
+                .ok_or_else(|| {
+                    sso_refused("This sign-in is invalid or has expired. Please sign in again.")
+                })?;
+        // The token belongs to the session that started the sign-in.
+        if let Some(bound) = bound_uid
+            && unauth.as_ref().map(|s| &s.uid) != Some(&bound)
+        {
+            return Err(sso_refused(
+                "This sign-in was started from another session. Please sign in again.",
+            ));
+        }
+        let mut extra = json!({ "2FA": twofa::empty_info() });
+        if state.config.oidc.key_mode == crate::config::OidcKeyMode::Server {
+            extra["LeptiqVaultSecret"] = super::oidc::vault_secret(&state, &user_id).await?.into();
+        }
+        return start_session(&state, &headers, unauth, &user_id, false, persistent, extra).await;
+    }
+    let (Some(srp_session), Some(client_ephemeral), Some(client_proof)) = (
+        req.srp_session.as_deref(),
+        req.client_ephemeral.as_deref(),
+        req.client_proof.as_deref(),
+    ) else {
+        return Err(ApiError::bad_request("Missing SRP proof"));
+    };
+    let (user, server_proof) =
+        verify_srp(&state, "login", srp_session, client_ephemeral, client_proof).await?;
     let twofa = twofa::info(&state, &user.id).await?;
     let needs_2fa = twofa["Enabled"].as_i64().unwrap_or(0) != 0;
     if needs_2fa
@@ -248,50 +378,63 @@ pub async fn auth(
         return Err(wrong_password());
     }
     let pending = needs_2fa && req.two_factor_code.is_none();
+    let extra = json!({ "ServerProof": server_proof, "2FA": twofa });
+    start_session(
+        &state, &headers, unauth, &user.id, pending, persistent, extra,
+    )
+    .await
+}
+
+/// Signs `user_id` in: upgrades the request's unauthenticated session (web
+/// clients keep using it, refreshing its cookies) or creates a new one, and
+/// answers the `auth` response with `extra` fields added.
+async fn start_session(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    unauth: Option<super::Session>,
+    user_id: &str,
+    pending: bool,
+    persistent: bool,
+    extra: Value,
+) -> ApiResult<axum::response::Response> {
     let client_id = headers
         .get("x-pm-appversion")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split('@').next())
         .unwrap_or("")
         .to_string();
-    let persistent = req.persistent_cookies == Some(1);
-    // Web clients log in from an unauthenticated session and keep using it:
-    // upgrade it in place and, if it was cookie-based, refresh its cookies.
-    let unauth = match super::extract::load_session(&headers, &state).await {
-        Ok(s) if s.user_id.is_none() => Some(s),
-        _ => None,
-    };
     let via_cookie = unauth.is_some() && headers.get("authorization").is_none();
     let created = match &unauth {
-        Some(s) => sessions::upgrade(&state, &s.uid, &user.id, pending, persistent).await?,
-        None => sessions::create(&state, Some(&user.id), &client_id, pending, persistent).await?,
+        Some(s) => sessions::upgrade(state, &s.uid, user_id, pending, persistent).await?,
+        None => sessions::create(state, Some(user_id), &client_id, pending, persistent).await?,
     };
     // Cookie (browser) logins get the next free per-browser account index.
     let local_id = if via_cookie {
-        sessions::assign_local_id(&state, &headers, &created.uid).await?
+        sessions::assign_local_id(state, headers, &created.uid).await?
     } else {
         0
     };
-    let body = ok(json!({
-        "UserID": user.id,
+    let mut body = json!({
+        "UserID": user_id,
         "UID": created.uid,
         "AccessToken": created.access_token,
         "RefreshToken": created.refresh_token,
         "TokenType": "Bearer",
         "ExpiresIn": state.config.access_token_ttl,
-        "ServerProof": server_proof,
         "Scope": created.scopes.join(" "),
         "Scopes": created.scopes,
-        "2FA": twofa,
         "PasswordMode": 1,
         "LocalID": local_id,
-        "EventID": crate::events::latest_id(&state.db, &user.id).await?,
+        "EventID": crate::events::latest_id(&state.db, user_id).await?,
         "TemporaryPassword": 0,
-    }));
-    let mut resp = axum::response::IntoResponse::into_response(body);
+    });
+    if let (Some(body), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        body.extend(extra);
+    }
+    let mut resp = axum::response::IntoResponse::into_response(ok(body));
     if via_cookie {
         for c in sessions::auth_cookies(
-            &state,
+            state,
             &created.uid,
             &created.access_token,
             &created.refresh_token,
@@ -306,28 +449,41 @@ pub async fn auth(
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct UnlockReq {
-    pub client_ephemeral: String,
-    pub client_proof: String,
+    pub client_ephemeral: Option<String>,
+    pub client_proof: Option<String>,
     #[serde(rename = "SRPSession")]
-    pub srp_session: String,
+    pub srp_session: Option<String>,
 }
 
 /// `PUT core/v4/users/unlock`: re-prove the password to get the `password`
 /// scope (needed for sensitive operations such as changing keys or 2FA).
+/// OIDC accounts send an `SsoReauthToken` instead, which
+/// [`super::oidc::reauth_middleware`] already turned into the scope.
 pub async fn unlock_password_scope(
     State(state): State<AppState>,
     MaybeSession(session): MaybeSession,
     Json(req): Json<UnlockReq>,
 ) -> ApiResult<Json<Value>> {
     let user_id = session.user_id.clone().ok_or_else(ApiError::unauthorized)?;
-    let (user, server_proof) = verify_srp(
-        &state,
-        "login",
-        &req.srp_session,
-        &req.client_ephemeral,
-        &req.client_proof,
-    )
-    .await?;
+    let (Some(srp_session), Some(client_ephemeral), Some(client_proof)) = (
+        req.srp_session.as_deref(),
+        req.client_ephemeral.as_deref(),
+        req.client_proof.as_deref(),
+    ) else {
+        if session.has_password_scope() {
+            return Ok(ok_empty());
+        }
+        if super::oidc::is_oidc_user(&state, &user_id).await? {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                code::SCOPE_REAUTH_SSO,
+                "Sign in again with single sign-on",
+            ));
+        }
+        return Err(ApiError::bad_request("Missing SRP proof"));
+    };
+    let (user, server_proof) =
+        verify_srp(&state, "login", srp_session, client_ephemeral, client_proof).await?;
     if user.id != user_id {
         return Err(wrong_password());
     }

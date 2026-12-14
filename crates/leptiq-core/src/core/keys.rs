@@ -41,6 +41,9 @@ pub struct SetupReq {
     #[serde(default)]
     pub address_keys: Vec<AddressKeyPayload>,
     pub auth: Option<super::users::AuthVerifier>,
+    /// SSO accounts: the key password encrypted with the secret of the
+    /// session's auth device, which this activates.
+    pub encrypted_secret: Option<String>,
 }
 
 async fn insert_address_key(
@@ -135,6 +138,12 @@ pub async fn setup(
     }
     events::push(&mut tx, &user.user_id, kind::USER, None, None).await?;
     tx.commit().await?;
+    // The SRP verifier is stored (it is the backup password's), but OIDC
+    // accounts still never sign in with SRP.
+    if let Some(secret) = req.encrypted_secret.as_deref().filter(|s| !s.is_empty()) {
+        crate::auth::devices::activate_session_device(&state, &user.user_id, &user.uid, secret)
+            .await?;
+    }
     Ok(ok(
         json!({ "User": super::users::user_json(&state, &user.user_id).await? }),
     ))

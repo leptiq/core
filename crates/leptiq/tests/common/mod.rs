@@ -33,11 +33,13 @@ pub async fn server_with(f: impl FnOnce(&mut Config)) -> TestServer {
         .unwrap_or_else(|_| format!("sqlite://{}/test.db?mode=rwc", dir.path().display()));
     config.data_dir = dir.path().join("data").display().to_string();
     config.mail_domain = "example.test".into();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // Links the server builds (e.g. the OIDC redirect URI) point at itself.
+    config.public_url = format!("http://{addr}");
     f(&mut config);
     let state = leptiq::build_state(config).await.unwrap();
     let router = leptiq::build_router(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     TestServer {
         base: format!("http://{addr}/api"),

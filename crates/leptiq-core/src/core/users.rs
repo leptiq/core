@@ -17,15 +17,17 @@ use crate::{
 
 /// Builds the `User` object returned by `core/v4/users` and events.
 pub async fn user_json(state: &AppState, user_id: &str) -> ApiResult<Value> {
-    let (id, name, display_name, email, used_space, created): (
+    #[allow(clippy::type_complexity)]
+    let (id, name, display_name, email, used_space, created, oidc_subject): (
         String,
         String,
         String,
         String,
         i64,
         i64,
+        Option<String>,
     ) = sqlx::query_as(
-        "SELECT id, name, display_name, email, used_space, created FROM users WHERE id = $1",
+        "SELECT id, name, display_name, email, used_space, created, oidc_subject FROM users WHERE id = $1",
     )
     .bind(user_id)
     .fetch_one(&state.db)
@@ -44,6 +46,9 @@ pub async fn user_json(state: &AppState, user_id: &str) -> ApiResult<Value> {
         })
         .collect();
     let quota = state.config.storage_quota_bytes;
+    // OIDC accounts are Proton "global SSO" accounts: SSO sign-in, keys
+    // unlocked with a backup password or by another device.
+    let sso = oidc_subject.is_some();
     Ok(json!({
         "ID": id,
         "Name": name,
@@ -79,7 +84,7 @@ pub async fn user_json(state: &AppState, user_id: &str) -> ApiResult<Value> {
             "protected": false, "drive-early-access": false, "onboard-checklist-storage-granted": false,
             "has-temporary-password": false, "test-account": false, "no-login": false,
             "no-proton-address": false, "recovery-attempt": false, "pass-lifetime": false,
-            "pass-from-sl": false, "sso": false, "has-a-byoe-address": false,
+            "pass-from-sl": false, "sso": sso, "has-a-byoe-address": false,
             "delegated-access": false, "org-access": false
         },
         "AccountRecovery": null,

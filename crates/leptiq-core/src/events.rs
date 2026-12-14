@@ -23,6 +23,8 @@ pub mod kind {
     pub const FOLDER_DELETED: &str = "folder_deleted";
     pub const INVITES: &str = "invites";
     pub const REFRESH_USER: &str = "refresh_user";
+    /// An auth device (`auth/v4/devices`) was created, changed or deleted.
+    pub const AUTH_DEVICE: &str = "auth_device";
 }
 
 /// Maximum events returned per poll before `More`/`EventsPending` is set.

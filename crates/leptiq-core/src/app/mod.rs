@@ -32,6 +32,8 @@ pub struct Inner {
     pub secret: Vec<u8>,
     /// Storage for client-encrypted blobs (attachments, file blocks...).
     pub blobs: crate::blobs::BlobStore,
+    /// The OIDC provider client (metadata and key caches).
+    pub oidc: crate::auth::oidc::Provider,
     /// The products this server runs (Pass, ...).
     pub products: Vec<Arc<dyn Product>>,
     /// Product-owned runtime state, set up by [`Product::init`].
@@ -64,6 +66,12 @@ impl AppState {
             config.secret_key.as_bytes().to_vec()
         };
         let blobs = crate::blobs::BlobStore::new(&config.data_dir)?;
+        if config.oidc.enabled {
+            anyhow::ensure!(
+                !config.oidc.issuer.is_empty() && !config.oidc.client_id.is_empty(),
+                "[oidc] needs issuer and client_id"
+            );
+        }
         let mut ext = http::Extensions::new();
         for product in &products {
             product.init(&config, &mut ext)?;
@@ -74,6 +82,7 @@ impl AppState {
             modulus,
             secret,
             blobs,
+            oidc: crate::auth::oidc::Provider::new(),
             products,
             ext,
         })))
@@ -104,6 +113,17 @@ impl AppState {
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }
         });
+        if self.config.oidc.enabled {
+            // Read the provider metadata now, so a misconfiguration shows in
+            // the log at startup rather than at the first sign-in.
+            let state = self.clone();
+            tokio::spawn(async move {
+                match state.oidc.metadata(&state.config).await {
+                    Ok(_) => tracing::info!("OIDC provider {} ready", state.config.oidc.issuer),
+                    Err(e) => tracing::warn!("OIDC provider: {e}"),
+                }
+            });
+        }
         for product in &self.products {
             product.spawn_background(self);
         }
@@ -142,7 +162,12 @@ fn api_routes(state: &AppState) -> Router<AppState> {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let api = api_routes(&state).layer(middleware::from_fn_with_state(state.clone(), app_version));
+    let api = api_routes(&state)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::oidc::reauth_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(state.clone(), app_version));
     // Proton's anti-abuse challenge iframe (served on `account-api.<domain>`);
     // loaded by a plain iframe, so it is outside the app-version check.
     // Server discovery, at the host root like every `.well-known` path.
@@ -216,6 +241,9 @@ async fn app_version(State(state): State<AppState>, req: Request, next: Next) ->
         let exempt = path.ends_with("/tests/ping")
             || path.contains("/public_link/")
             || path.ends_with("/core/v4/images/logo")
+            // SSO sign-in: top-level browser navigations (to and from the
+            // OIDC provider).
+            || path.contains("/auth/sso/")
             || state.products.iter().any(|p| p.skips_app_version(path));
         match req
             .headers()

@@ -1,5 +1,6 @@
 //! Authentication: SRP login, sessions, tokens, cookies, session forking.
 
+pub mod devices;
 pub mod extract;
 pub mod forks;
 pub mod login;
@@ -54,5 +55,24 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/v4/sessions/forks/{selector}", get(forks::pull))
         .route("/auth/sessions/forks/{selector}", get(forks::pull))
         .route("/core/v4/users/unlock", put(login::unlock_password_scope))
+        // OIDC sign-in (browser navigations, see `oidc`).
+        .route("/auth/sso/callback", get(oidc::callback))
+        .route("/auth/sso/{token}", get(oidc::start))
+        // Auth devices of SSO accounts.
+        .route(
+            "/auth/v4/devices",
+            post(devices::create)
+                .get(devices::list)
+                .delete(devices::delete_others),
+        )
+        .route(
+            "/auth/v4/devices/{id}",
+            post(devices::activate)
+                .get(devices::get_one)
+                .delete(devices::delete_one),
+        )
+        .route("/auth/v4/devices/{id}/associate", post(devices::associate))
+        .route("/auth/v4/devices/{id}/reject", put(devices::reject))
+        .route("/auth/v4/devices/{id}/admin", put(devices::ask_admin))
         .route("/core/v4/users/lock", put(sessions::lock_password_scope))
 }

@@ -216,8 +216,66 @@ async fn mail_settings() -> Json<Value> {
     )
 }
 
-async fn organization() -> Json<Value> {
-    ok(json!({ "Organization": null }))
+/// No organization, except for OIDC accounts: the account app's SSO screens
+/// (backup password, device approval) show the organization they sign in to,
+/// named after the provider (`oidc.name`).
+async fn organization(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> crate::error::ApiResult<Json<Value>> {
+    let user_id = crate::auth::extract::load_session(&headers, &state)
+        .await
+        .ok()
+        .and_then(|s| s.user_id);
+    let Some(user_id) = user_id else {
+        return Ok(ok(json!({ "Organization": null })));
+    };
+    if !crate::auth::oidc::is_oidc_user(&state, &user_id).await? {
+        return Ok(ok(json!({ "Organization": null })));
+    }
+    Ok(ok(
+        json!({ "Organization": sso_organization(&state.config.oidc.name) }),
+    ))
+}
+
+/// The pseudo-organization of OIDC accounts: a name and nothing to manage.
+fn sso_organization(name: &str) -> Value {
+    json!({
+        "ID": "leptiq-sso", "Name": name, "DisplayName": name, "PlanName": "", "VPNPlanName": "",
+        "TwoFactorRequired": 0, "TwoFactorGracePeriod": null, "Theme": "", "ToMigrate": 0, "BrokenSKL": 0,
+        "Email": "", "MaxDomains": 0, "MaxAddresses": 0, "MaxCalendars": 0, "MaxSpace": 0, "MaxMembers": 0,
+        "MaxAI": 0, "MaxVPN": 0, "MaxLumo": 0, "MaxMeet": 0, "MaxWallets": 0, "MaxSubWallets": 0,
+        "MaxDedicatedIPs": 0, "UsedDomains": 0, "UsedAddresses": 0, "UsedCalendars": 0, "UsedSpace": 0,
+        "UsedMembers": 0, "UsedAI": 0, "UsedLumo": 0, "UsedMeet": 0, "UsedVPN": 0, "IsScimEnabled": false,
+        "Features": 0, "Flags": 0, "RequiresKey": 0, "RequiresDomain": 0, "AssignedSpace": 0,
+        "InvitationsRemaining": 0, "HasKeys": 0, "CreateTime": 0, "LoyaltyCounter": 0,
+        "LoyaltyIncrementTime": 0, "BonusDomains": 0, "BonusAddresses": 0, "BonusSpace": 0,
+        "BonusMembers": 0, "BonusVPN": 0, "Permissions": 0, "State": 1, "IsBusiness": false,
+        "PlanFlags": 0, "IsSubsidiary": false,
+    })
+}
+
+/// `GET core/v4/members/me/unprivatize`: the first SSO sign-in sets up keys
+/// as a *private* member (`PrivateIntent`), with no organization key: the
+/// account app then has the user choose a backup password.
+async fn unprivatize_info(
+    State(state): State<AppState>,
+    user: crate::auth::AuthUser,
+) -> crate::error::ApiResult<Json<Value>> {
+    let (email,): (String,) = sqlx::query_as("SELECT email FROM users WHERE id = $1")
+        .bind(&user.user_id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(ok(json!({
+        "State": 2,
+        "InvitationData": null,
+        "InvitationSignature": null,
+        "InvitationEmail": email,
+        "AdminEmail": "",
+        "OrgKeyFingerprintSignature": null,
+        "OrgPublicKey": null,
+        "PrivateIntent": true,
+    })))
 }
 
 async fn members() -> Json<Value> {
@@ -251,6 +309,7 @@ pub fn routes() -> Router<AppState> {
         .route("/core/v4/organizations", get(organization))
         .route("/core/v4/members", get(members))
         .route("/core/v4/members/me", get(members))
+        .route("/core/v4/members/me/unprivatize", get(unprivatize_info))
         .route("/vpn/v1/location", get(vpn_location))
         .route("/core/v4/notifications", get(notifications))
         .route("/data/v1/stats", post(empty))

@@ -42,6 +42,16 @@ pub mod code {
     /// Missing scope (e.g. the Pass extra password has not been entered).
     pub const MISSING_SCOPE: i64 = 9108;
     pub const FEATURE_DISABLED: i64 = 2032;
+    /// `auth/info`: the account signs in with SSO (OIDC), not a password.
+    pub const AUTH_SWITCH_TO_SSO: i64 = 8100;
+    /// `auth/info`: the account signs in with a password, not SSO.
+    pub const AUTH_SWITCH_TO_SRP: i64 = 8101;
+    /// The SSO re-authentication token is missing, used or expired.
+    pub const SCOPE_REAUTH_SSO: i64 = 9107;
+    pub const AUTH_DEVICE_NOT_FOUND: i64 = 10300;
+    pub const AUTH_DEVICE_NOT_ACTIVE: i64 = 10301;
+    pub const AUTH_DEVICE_TOKEN_INVALID: i64 = 10302;
+    pub const AUTH_DEVICE_REJECTED: i64 = 10303;
 }
 
 #[derive(Debug)]

@@ -149,6 +149,14 @@ pub async fn cleanup(state: &AppState) -> anyhow::Result<()> {
         .bind(t)
         .execute(&state.db)
         .await?;
+    sqlx::query("DELETE FROM oidc_challenges WHERE created < $1")
+        .bind(t - super::oidc::CHALLENGE_TTL)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM oidc_tokens WHERE expires < $1")
+        .bind(t)
+        .execute(&state.db)
+        .await?;
     Ok(())
 }
 
