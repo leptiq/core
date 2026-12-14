@@ -88,9 +88,9 @@ async fn assistant_chat_is_end_to_end_encrypted() {
     .await;
     let c = Client::signup(&s, &unique("ai"), "pw").await;
 
+    // A plain fetch, as the Lumo app does at start-up: no app version needed.
     let public = reqwest::Client::new()
         .get(format!("{}/assistant/public-key", s.base))
-        .header("x-pm-appversion", "web-lumo@1.0.0")
         .send()
         .await
         .unwrap();

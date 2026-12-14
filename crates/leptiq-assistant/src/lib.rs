@@ -115,6 +115,12 @@ impl Product for AssistantProduct {
         vec!["LumoDeactivateGuestModeFrontend"]
     }
 
+    /// The Lumo app fetches the server's public key with a plain request at
+    /// start-up instead of having it built in.
+    fn skips_app_version(&self, path: &str) -> bool {
+        path.ends_with("/assistant/public-key")
+    }
+
     fn routes(&self, _state: &AppState) -> Router<AppState> {
         Router::new()
             // Generation.
