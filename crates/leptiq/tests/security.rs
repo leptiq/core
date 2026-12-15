@@ -58,6 +58,54 @@ async fn totp_two_factor_login() {
 }
 
 #[tokio::test]
+async fn totp_with_server_made_secret() {
+    let s = server().await;
+    let name = unique("tfs");
+    let c = Client::signup(&s, &name, "pw").await;
+
+    // Newer account apps get the secret from the server, then confirm a code.
+    let secret = c.get("core/v4/settings/2fa/totp/secret").await["Secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let totp = leptiq_core::auth::twofa::totp_for(&secret).unwrap();
+    // Not enabled until confirmed.
+    assert_eq!(
+        c.get("core/v4/settings").await["UserSettings"]["2FA"]["Enabled"],
+        0
+    );
+    c.unlock().await;
+    let wrong = c
+        .req(
+            "POST",
+            "core/v4/settings/2fa/totp",
+            Some(json!({ "TOTPConfirmation": "000000" })),
+        )
+        .await;
+    assert_ne!(wrong.body["Code"], 1000);
+    c.post(
+        "core/v4/settings/2fa/totp",
+        json!({ "TOTPConfirmation": totp.generate_current().unwrap() }),
+    )
+    .await;
+    assert_eq!(
+        c.get("core/v4/settings").await["UserSettings"]["2FA"]["Enabled"],
+        1
+    );
+    // A new secret is refused while 2FA is on.
+    let again = c.req("GET", "core/v4/settings/2fa/totp/secret", None).await;
+    assert_ne!(again.body["Code"], 1000);
+
+    // Newer clients disable with PUT core/v4/settings/2fa/totp.
+    c.req("PUT", "core/v4/settings/2fa/totp", Some(json!({})))
+        .await;
+    assert_eq!(
+        c.get("core/v4/settings").await["UserSettings"]["2FA"]["Enabled"],
+        0
+    );
+}
+
+#[tokio::test]
 async fn session_pin_lock() {
     let s = server().await;
     let c = Client::signup(&s, &unique("pin"), "pw").await;

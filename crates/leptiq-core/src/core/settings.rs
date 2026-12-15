@@ -162,10 +162,35 @@ pub async fn change_password(
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct EnableTotpReq {
-    #[serde(rename = "TOTPSharedSecret")]
-    pub totp_shared_secret: String,
+    /// Older clients make the secret themselves; newer ones confirm the one
+    /// from `GET core/v4/settings/2fa/totp/secret`.
+    #[serde(rename = "TOTPSharedSecret", default)]
+    pub totp_shared_secret: Option<String>,
     #[serde(rename = "TOTPConfirmation")]
     pub totp_confirmation: String,
+}
+
+/// `GET core/v4/settings/2fa/totp/secret`: a new secret for the account to
+/// confirm. Kept as pending (`totp_enabled = 0`) until `enable_totp`.
+pub async fn totp_secret(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    let (enabled,): (i64,) = sqlx::query_as("SELECT totp_enabled FROM users WHERE id = $1")
+        .bind(&user.user_id)
+        .fetch_one(&state.db)
+        .await?;
+    if enabled != 0 {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            code::NOT_ALLOWED,
+            "Two-factor authentication is already enabled",
+        ));
+    }
+    let secret = totp_rs::Secret::generate_secret().to_encoded().to_string();
+    sqlx::query("UPDATE users SET totp_secret = $1 WHERE id = $2 AND totp_enabled = 0")
+        .bind(&secret)
+        .bind(&user.user_id)
+        .execute(&state.db)
+        .await?;
+    Ok(ok(json!({ "Secret": secret })))
 }
 
 pub async fn enable_totp(
@@ -174,7 +199,25 @@ pub async fn enable_totp(
     Json(req): Json<EnableTotpReq>,
 ) -> ApiResult<Json<Value>> {
     require_password_scope(&user)?;
-    if !crate::auth::twofa::verify_code(&req.totp_shared_secret, &req.totp_confirmation) {
+    let secret = match req.totp_shared_secret {
+        Some(secret) => Some(secret),
+        None => {
+            let pending: Option<(Option<String>, i64)> =
+                sqlx::query_as("SELECT totp_secret, totp_enabled FROM users WHERE id = $1")
+                    .bind(&user.user_id)
+                    .fetch_optional(&state.db)
+                    .await?;
+            pending.and_then(|(secret, enabled)| if enabled == 0 { secret } else { None })
+        }
+    };
+    let Some(secret) = secret else {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            code::NOT_ALLOWED,
+            "No authenticator secret to confirm",
+        ));
+    };
+    if !crate::auth::twofa::verify_code(&secret, &req.totp_confirmation) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             code::TWO_FA_WRONG,
@@ -183,7 +226,7 @@ pub async fn enable_totp(
     }
     let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE users SET totp_secret = $1, totp_enabled = 1 WHERE id = $2")
-        .bind(&req.totp_shared_secret)
+        .bind(&secret)
         .bind(&user.user_id)
         .execute(&mut *tx)
         .await?;

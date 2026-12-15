@@ -51,7 +51,14 @@ pub fn routes() -> Router<AppState> {
         .route("/core/v4/keys/signedkeylist", get(keys::get_skl))
         .route("/core/v4/settings", get(settings::get))
         .route("/core/v4/settings/password", put(settings::change_password))
-        .route("/core/v4/settings/2fa/totp", post(settings::enable_totp))
+        .route(
+            "/core/v4/settings/2fa/totp",
+            post(settings::enable_totp).put(settings::disable_totp),
+        )
+        .route(
+            "/core/v4/settings/2fa/totp/secret",
+            get(settings::totp_secret),
+        )
         .route(
             "/core/v4/settings/2fa/totp/disable",
             put(settings::disable_totp),
