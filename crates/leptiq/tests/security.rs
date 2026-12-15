@@ -74,7 +74,8 @@ async fn totp_with_server_made_secret() {
         c.get("core/v4/settings").await["UserSettings"]["2FA"]["Enabled"],
         0
     );
-    c.unlock().await;
+    // Newer account apps unlock 2FA changes with PUT core/v4/users/password.
+    c.unlock_at("core/v4/users/password").await;
     let wrong = c
         .req(
             "POST",
