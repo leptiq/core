@@ -12,6 +12,9 @@ async fn account_dashboard_endpoints() {
 
     let checks: &[(&str, &str)] = &[
         ("account/v1/access/incoming", "DelegatedAccesses"),
+        ("core/v4/referrals/info", "ReferrerRewardAmount"),
+        ("core/v4/organizations/settings", "AllowedProducts"),
+        ("core/v4/organizations/keys/signature", "PublicKey"),
         ("account/v1/access/outgoing", "DelegatedAccesses"),
         ("contacts/v4/contacts/emails", "ContactEmails"),
         ("core/v4/groups/members/internal", "Memberships"),

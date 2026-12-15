@@ -142,8 +142,45 @@ async fn web_configuration() -> Json<Value> {
 }
 
 /// Referrals are a Proton promotion; reported as not eligible.
-async fn no_referrals() -> crate::error::ApiError {
-    crate::error::ApiError::not_found("Referrals")
+/// No referral program: zero rewards. An error here showed a "Referrals not
+/// found" notification on the account app's pages.
+async fn referral_info() -> Json<Value> {
+    ok(json!({
+        "Currency": "USD",
+        "RefereeRewardAmount": 0,
+        "RefereeRewardType": "fixed",
+        "RefereeDiscountPercentage": 0,
+        "ReferrerRewardAmount": 0,
+        "MaxRewardAmount": 0,
+    }))
+}
+
+/// The account app's defaults for organization settings (Leptiq has no
+/// organization settings). A 404 here showed "Route not found".
+async fn organization_settings() -> Json<Value> {
+    ok(json!({
+        "ShowName": false,
+        "LogoID": null,
+        "ShowScribeWritingAssistant": false,
+        "VideoConferencingEnabled": false,
+        "MailCategoryViewEnabled": false,
+        "SSOBackupPasswordDisabled": false,
+        "PasswordReminderEnforced": false,
+        "LumoApiEnabled": false,
+        "AllowedProducts": ["All"],
+        "InvoiceEmail": null,
+        "InvoiceEmailState": 0,
+        "PasswordPolicies": [],
+        "LogAuth": 0,
+    }))
+}
+
+/// No organization key: OIDC accounts get a placeholder organization, and
+/// the account app's key setup asks for its identity.
+async fn organization_identity() -> Json<Value> {
+    ok(
+        json!({ "PublicKey": null, "FingerprintSignature": null, "FingerprintSignatureAddress": null }),
+    )
 }
 
 async fn billing_information() -> Json<Value> {
@@ -349,7 +386,9 @@ pub fn routes() -> Router<AppState> {
         .route("/contacts/v4/contacts/emails", get(|| async { ok(json!({ "ContactEmails": [], "Total": 0 })) }))
         .route("/core/v4/groups/members/internal", get(|| async { ok(json!({ "Memberships": [] })) }))
         .route("/core/v4/users/invitations", get(|| async { ok(json!({ "UserInvitations": [] })) }))
-        .route("/core/v4/referrals/info", get(no_referrals))
+        .route("/core/v4/referrals/info", get(referral_info))
+        .route("/core/v4/organizations/settings", get(organization_settings))
+        .route("/core/v4/organizations/keys/signature", get(organization_identity))
         .route("/core/v5/entitlements", get(|| async {
             ok(json!({ "UserEntitlements": [], "OrganizationEntitlements": [], "MemberEntitlements": [] }))
         }))
