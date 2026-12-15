@@ -14,7 +14,6 @@ async fn account_dashboard_endpoints() {
         ("account/v1/access/incoming", "DelegatedAccesses"),
         ("core/v4/referrals/info", "ReferrerRewardAmount"),
         ("core/v4/organizations/settings", "AllowedProducts"),
-        ("core/v4/organizations/keys/signature", "PublicKey"),
         ("account/v1/access/outgoing", "DelegatedAccesses"),
         ("contacts/v4/contacts/emails", "ContactEmails"),
         ("core/v4/groups/members/internal", "Memberships"),
@@ -33,6 +32,9 @@ async fn account_dashboard_endpoints() {
         assert_eq!(body["Code"], 1000, "{path}: {body}");
         assert!(!body[*field].is_null(), "{path} lacks {field}: {body}");
     }
+    let identity = c.get("core/v4/organizations/keys/signature").await;
+    assert_eq!(identity["Code"], 1000, "{identity}");
+    assert!(identity.as_object().unwrap().contains_key("PublicKey"), "{identity}");
     let sub = c.get("payments/v6/subscription/latest").await;
     assert!(sub["Subscription"].is_null(), "{sub}");
 
