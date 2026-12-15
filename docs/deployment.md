@@ -2,31 +2,78 @@
 
 ## Layout
 
-The official web clients expect these hosts:
+leptiq serves the web clients (built from [leptiq/webclients](https://github.com/leptiq/webclients))
+in one of two layouts. Set `layout` in the config to match how you built them
+(`LAYOUT=` in `leptiq/build.sh`).
+
+**Subdomains** (`layout = "subdomain"`, the default; Proton's own layout):
 
 | Host | Serves |
 |---|---|
 | `pass.example.com` | Pass web app (static files, `applications/pass/dist`) and `/api` → leptiq |
-| `account.example.com` | Account app (static files, login/signup) and `/api` → leptiq |
+| `account.example.com` | Account app (static files, sign-in) and `/api` → leptiq |
 | `drive.example.com` | Drive web app (static files, `applications/drive/dist`) and `/api` → leptiq |
 | `lumo.example.com` | Assistant web app (`applications/lumo/dist`) and `/api` → leptiq (disable response buffering for streaming) |
 | `account-api.example.com` | → leptiq (the account app's anti-abuse challenge frame, `/challenge/v4/html`) |
 | `api.example.com` | API root for the Android app (`PROD_ENV_URL=example.com`) |
 
 leptiq answers on both `/api/...` and `/...` (`base_paths` in the config), so one
-instance can serve all of these hosts.
+instance can serve all of these hosts. App URLs are `<app>.<parent domain of
+public_url>`; set them one by one in `[app_urls]` if yours differ.
 
-The account app's signup and login forms load an iframe from
+**Paths** (`layout = "path"`): one host, one path per app:
+`leptiq.example.com/account/`, `/pass/`, `/drive/`, `/lumo/`, with the API at
+`/api`. Set `base_paths = ["/api"]` so the API does not also answer at the host
+root, where the apps live. The apps then share one origin: they share the
+signed-in session, and any of them can read the others' data in the browser,
+so a flaw in one app exposes all of them. Prefer subdomains when you can.
+
+The account app's sign-in forms load an iframe from
 `account-api.<domain>/challenge/v4/html` (Proton's bot detection; it also draws
 the username field). leptiq serves a stand-in that draws the fields and
 reports an empty fingerprint. Without that host the forms wait for the frame
 to time out (about a minute) and the username field is missing.
 
-### Caddy example
+## Server discovery
+
+The browser extension, Pass desktop and the Authenticator ask their users for
+your server's domain, then read `https://<domain>/.well-known/leptiq`. Nothing
+else is configured in the clients. leptiq answers that path on every host it
+serves; the domain your users type must serve it too:
+
+- If it is one of leptiq's hosts (`pass.example.com`, or `leptiq.example.com`
+  in the path layout), proxy `/.well-known/leptiq` to leptiq like `/api`.
+- To let users type the bare `example.com` while your website runs there,
+  proxy that one path from the website's server, or serve a copy of the
+  document as a static file (`curl https://pass.example.com/.well-known/leptiq`;
+  copy it again after changing the configuration).
+
+There is no fallback and no DNS record: clients show the URL they tried when it
+does not answer. Only HTTPS is used. A self-signed certificate works once its
+CA is installed in the trust store of each device (and of the server, see
+[Private CAs](#private-cas-and-self-signed-certificates)).
+
+The document lists the API and app URLs, whether invites and OIDC are on, the
+oldest client versions the server accepts (`min_client_versions`, by client
+name as in `x-pm-appversion`; older clients get "update required"), a custom
+SRP modulus key, and `support_url`, where the clients' help links go.
+
+### Caddy example (subdomains)
 
 ```caddy
+example.com {
+    # Your website; let users type example.com in the clients.
+    handle /.well-known/leptiq {
+        reverse_proxy 127.0.0.1:8080
+    }
+    # ...
+}
+
 pass.example.com {
     handle /api/* {
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle /.well-known/leptiq {
         reverse_proxy 127.0.0.1:8080
     }
     handle {
@@ -40,12 +87,15 @@ account.example.com {
     handle /api/* {
         reverse_proxy 127.0.0.1:8080
     }
+    handle /.well-known/leptiq {
+        reverse_proxy 127.0.0.1:8080
+    }
     handle {
         root * /srv/proton-account
         # Same routing as the app's .htaccess: the signed-in pages (/u/<n>/...)
         # are a separate page, private.html. Serving index.html there makes the
         # sign-in page redirect back to /u/<n>/... forever.
-        @html path / *.html /u/* /switch* /login* /signup*
+        @html path / *.html /u/* /switch* /login* /signup* /pre-invite* /sso*
         header @html Cache-Control "no-cache, no-store, must-revalidate"
         @private path /u/*
         rewrite @private /private.html
@@ -61,16 +111,62 @@ account-api.example.com, api.example.com {
 }
 ```
 
+### Caddy example (paths)
+
+```caddy
+leptiq.example.com {
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle /.well-known/leptiq {
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle_path /account/* {
+        root * /srv/proton-account
+        @private path /u/*
+        rewrite @private /private.html
+        @oauth path /oauth/callback*
+        rewrite @oauth /oauth.html
+        try_files {path} {path}/index.html /index.html
+        file_server
+    }
+    handle_path /pass/* {
+        root * /srv/proton-pass-web
+        try_files {path} /index.html
+        file_server
+    }
+    redir / /account/
+}
+```
+
+with `public_url = "https://leptiq.example.com"`, `layout = "path"` and
+`base_paths = ["/api"]`.
+
 The account app ships an Apache `.htaccess` with its routing rules; the Caddy
-block above mirrors the parts that matter. Its signed-in pages (account
+blocks above mirror the parts that matter. Its signed-in pages (account
 settings, `/u/<n>/...`) work: profile and password, recovery, session
 management, language and appearance. Sections for Proton features leptiq
 does not have (billing, Sentinel, dark-web monitoring, sign-in history) show
 their empty or "upgrade" state.
 
-Set `public_url = "https://pass.example.com"`. Cookies use the `Secure` flag when
-`public_url` is https. Set `webauthn_rp_id = "example.com"` so security keys work
-on every subdomain.
+Set `public_url` to the host serving the API (`https://pass.example.com`, or
+`https://leptiq.example.com` in the path layout). Cookies use the `Secure` flag
+when `public_url` is https. Set `webauthn_rp_id = "example.com"` so security keys
+work on every subdomain.
+
+## Accounts and invitations
+
+There is no self-registration. Accounts come from:
+
+- **Invites.** `leptiq admin invite` prints a single-use signup link
+  (`https://account.example.com/pre-invite/<selector>/<token>`).
+  `leptiq admin invite --email someone@example.org` sends it by email instead,
+  through `[smtp]`, valid for 7 days. Admins can also send invites with
+  `POST /api/leptiq/v1/admin/invites` `{"Email": "..."}`. The first account
+  created becomes the instance admin.
+- **OIDC sign-in**, when `[oidc]` is on (below): the provider decides who gets in.
+
+`signup = "closed"` turns invites off, so that accounts only come from OIDC.
 
 ## OIDC sign-in
 
@@ -275,7 +371,7 @@ server (`base_url = "http://127.0.0.1:11434/v1"`, `api_key = ""`), or a paid
 provider. OpenCode Zen's anonymous free tier is rate limited (and may answer 429
 right away); rate limits reach the client as "try again later".
 
-The Lumo client must be built with this server's public key: `leptiq/build.sh`
-in leptiq/webclients downloads it from `https://pass.<domain>/api/assistant/public-key`
-(or set `LUMO_PUB_KEY_PATH`). Prompts are decrypted on the server and sent to the
+The Lumo web app encrypts prompts to this server's public key, which it fetches
+at start-up from `/api/assistant/public-key` (building one in with
+`LUMO_PUB_KEY_PATH` still works). Prompts are decrypted on the server and sent to the
 model provider in plain text; choose a provider you trust.

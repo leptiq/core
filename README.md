@@ -31,7 +31,7 @@ Its only cryptographic job is checking SRP login proofs, which uses Proton's own
 
 | Area | Status |
 |---|---|
-| Accounts | Signup (open / invite-only / closed), SRP login, token refresh with rotation, cookie sessions for web clients, session forks (account app → Pass app/extension, CLI user codes), session list/revoke |
+| Accounts | Invite-only signup (links from `leptiq admin invite`, or emailed), OIDC sign-in (Entra ID, Keycloak... with a vault password, trusted devices, or opt-in server-held keys), SRP login, token refresh with rotation, cookie sessions for web clients, session forks (account app → Pass app/extension, CLI user codes), session list/revoke |
 | Keys | User/address key setup, key salts, public key lookup, signed key lists, password change |
 | 2FA | TOTP, FIDO2 security keys (webauthn-rs) |
 | Vaults & items | Vaults, items with full revision history, trash, pins, flags, last-use, import, moves between vaults, nested folders |
@@ -64,32 +64,40 @@ docker run -p 8080:8080 -v leptiq-data:/var/lib/leptiq \
   -e LEPTIQ_MAIL_DOMAIN=example.com leptiq
 ```
 
+There is no self-registration: create the first account from an invite link.
 The first account created on a fresh instance becomes the instance admin.
 
 Admin commands:
 
 ```bash
-leptiq admin invite              # one-time signup code (signup = "invite")
-leptiq admin users               # list users
-leptiq admin set-admin alice     # grant admin
+leptiq admin invite                       # print a one-time signup link
+leptiq admin invite --email bob@example.org   # email it (valid 7 days, needs [smtp])
+leptiq admin users                        # list users
+leptiq admin set-admin alice              # grant admin (--admin=false revokes)
+leptiq admin clear-admin-override alice   # OIDC: follow oidc.admin_group again
 leptiq admin delete-user alice
 ```
 
 ## Clients
 
-The official clients are open source but hard-wired to Proton's servers. Each
-needs a build that points at your domain; see [docs/clients.md](docs/clients.md).
+Use [leptiq/webclients](https://github.com/leptiq/webclients), Leptiq's fork of
+the official web clients; see [docs/clients.md](docs/clients.md).
 
-- **Browser extension / web app**: build WebClients with `API_ENV=<domain>` and
-  host the account app for login ([leptiq/webclients](https://github.com/leptiq/webclients)).
+- **Browser extension, Pass desktop, Authenticator**: one build for every server.
+  Users enter your domain; the client reads `https://<domain>/.well-known/leptiq`
+  and signs in through your account app. A client can hold accounts on several
+  servers.
+- **Web apps** (account, Pass, Drive, Assistant): served by your server, on
+  subdomains or under paths of one host.
 - **Android**: build `android-pass` with `PROD_ENV_URL=<domain>`
   (`clients/build-android.sh`).
 - **Pass CLI**: `PROTON_PASS_ENVIRONMENT=https://<host> pass login --pat <token>`.
 - **iOS**: only QA builds accept a custom environment.
 
 leptiq serves the SRP modulus that Proton published and signed, so clients
-verify it without patches. To use your own modulus, set `srp_modulus_file` and
-patch the modulus-signing key into your client builds.
+verify it without patches. A server can sign its own (`srp_modulus_file` and
+`srp_modulus_key_file`); clients then show the key's fingerprint and ask the
+user to trust it.
 
 ## Documentation
 
