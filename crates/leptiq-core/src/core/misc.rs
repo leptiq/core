@@ -160,9 +160,24 @@ async fn v6_events() -> Json<Value> {
 }
 
 /// The apps this server runs: one per registered product.
+/// The account app's app switcher: `{Product, Tier}` per app, `Product` as in
+/// the clients' `Product` enum ("Pass", "Drive", ...).
 async fn user_apps(State(state): State<AppState>) -> Json<Value> {
-    let apps: Vec<&str> = state.products.iter().map(|p| p.name()).collect();
+    let apps: Vec<Value> = state
+        .products
+        .iter()
+        .map(|p| json!({ "Product": product_enum_name(p.name()), "Tier": null }))
+        .collect();
     ok(json!({ "Apps": apps }))
+}
+
+/// "pass" → "Pass".
+fn product_enum_name(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 async fn subscription(State(state): State<AppState>) -> Json<Value> {

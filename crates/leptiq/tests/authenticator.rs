@@ -127,6 +127,6 @@ async fn authenticator_sync() {
         apps["Apps"]
             .as_array()
             .unwrap()
-            .contains(&json!("authenticator"))
+            .contains(&json!({ "Product": "Authenticator", "Tier": null }))
     );
 }
