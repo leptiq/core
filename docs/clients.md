@@ -84,9 +84,18 @@ needs `API_ENV`.
   codes added while signed out stay in the signed-out one.
 - **Updates** come from Leptiq's GitHub releases (`pass-desktop-updates` and
   `authenticator-updates` releases hold the update manifests). The
-  Authenticator's Tauri updater key is still Proton's: replace `pubkey` in
-  `src-tauri/tauri.conf.json` with your own minisign key before shipping
-  auto-updates.
+  Authenticator's Tauri updater key is still Proton's, so it refuses every
+  update until you set your own. Once, in `applications/authenticator`:
+
+  ```bash
+  npx tauri signer generate -w ~/.tauri/leptiq-authenticator.key
+  ```
+
+  Put the printed public key in `plugins.updater.pubkey` of
+  `src-tauri/tauri.conf.json`, and give the release build the private key
+  (`TAURI_SIGNING_PRIVATE_KEY`, plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if
+  you set one), e.g. as CI secrets. Keep the private key out of the
+  repository: anyone holding it can push updates to every installed app.
 
 ## Android
 
