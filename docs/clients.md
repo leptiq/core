@@ -1,51 +1,83 @@
 # Using the official clients
 
-Proton's clients are GPL-3.0 and have build-time switches for other
-environments. leptiq does not ship modified client code. The scripts in
-`clients/` clone the upstream repositories, adjust configuration, and build.
-
-## Browser extension, web apps and account app
-
-Use [leptiq/webclients](https://github.com/leptiq/webclients), Leptiq's fork of
-Proton's WebClients (with upstream history). It carries the Leptiq branding and
-hides plans and upsells, and builds outside Proton's network:
+The browser extension, the web apps, Pass desktop and the Authenticator come
+from [leptiq/webclients](https://github.com/leptiq/webclients), Leptiq's fork of
+Proton's WebClients (with upstream history). It carries the Leptiq branding,
+hides plans and upsells, and builds outside Proton's network. Nothing about a
+server is built into them:
 
 ```bash
-DOMAIN=example.com leptiq/build.sh                                  # account, pass, pass-extension
-DOMAIN=example.com APPS="pass-extension" BUILD_TARGET=firefox leptiq/build.sh
+leptiq/build.sh                                       # account, pass, pass-extension
+APPS="account pass drive lumo" leptiq/build.sh
+APPS=pass-extension BUILD_TARGET=firefox leptiq/build.sh
+LAYOUT=path APPS="account pass" leptiq/build.sh       # web apps under example.com/<app>/
 ```
 
-- `API_ENV=<domain>` makes the extension use `https://pass.<domain>/api` and log in
-  through `https://account.<domain>`. The extension's webpack config also rewrites
-  the manifest's `account.`/`pass.` match patterns to that domain, which lets the
-  account page hand the session to the extension.
-- The account app does the SRP signup/login and then forks the session to the
-  extension or web app (`auth/v4/sessions/forks`). Serve its `dist/` at
-  `account.<domain>`, with `/api` proxied to the server (see `docs/deployment.md`).
-- For Firefox, load `dist/` as a temporary add-on (`about:debugging`) or sign it
-  with `web-ext sign` for a permanent install.
+Android still needs a build per server (`clients/`, below).
 
-Tested end to end with Firefox against a local instance: signup in the account
-app, session fork to the extension, initial sync (default vault creation), and
-saving a login from a web page through the extension's "Save login" prompt.
+## Signing in: the server picker
 
-For a local test setup with a port, e.g. `DOMAIN=leptiq.localhost:8443`: the
-`*.localhost` names resolve to 127.0.0.1 in Firefox without DNS changes, the
-script strips the port from the manifest patterns, and a self-signed wildcard
-certificate for `*.leptiq.localhost` works once its exception has been
-accepted for each host (`pass.`, `account.`, `account-api.`).
+Like Bitwarden's self-hosted option, the extension, Pass desktop and the
+Authenticator first ask for the **domain** of the Leptiq server. They read
+`https://<domain>/.well-known/leptiq` (see "Server discovery" in
+`docs/deployment.md`), then:
 
-## Pass web app
+1. If the server signs its own SRP modulus, they show the signing key's
+   fingerprint and ask the user to trust it (remembered per server; asked
+   again if the key changes).
+2. If the server needs a newer client (`min_client_versions`), they say so
+   and stop.
+3. They open the server's account app, where the user signs in with their
+   password (and TOTP or a security key), or with OIDC. The account app hands
+   the session to the client.
 
-`leptiq/build.sh` in leptiq/webclients also builds the web app (`applications/pass/dist`).
-Serve it at `pass.example.com` with `/api` proxied to leptiq (see
-`docs/deployment.md`). It signs in through the account app at
-`account.<same domain>`, which forks the session to it.
+Only HTTPS is used. For a server with a self-signed certificate, install its CA
+in the operating system's (or browser's) trust store first.
 
-Tested end to end with Firefox: sign-in via the account app (including its
-account switcher and password re-authentication), vault sync and decryption of
-items saved by the extension, editing an item, the password lock, and
-unlocking after a reload.
+A client can hold accounts on several servers. One is active at a time; each
+account's local data is kept apart, keyed by server and user.
+
+## Browser extension
+
+- Chrome: load `applications/pass-extension/dist` as an unpacked extension
+  (`chrome://extensions`, developer mode). Its ID is fixed by the `key` in
+  `manifest-chrome.json`: `glkkkgifimmnepiclgobnekgecalmdia`.
+- Firefox: load `dist/` as a temporary add-on (`about:debugging`) or sign it with
+  `web-ext sign`. Its ID is `pass@leptiq.app`. Firefox only lets the extension
+  talk to the account page once the user grants it access to the server's
+  sites; the sign-in button asks for it.
+- The account page talks to the extension through a content script that the
+  extension registers at runtime on the sites of the servers it knows, so no
+  server is listed in the manifest.
+
+## Web apps
+
+The account, Pass, Drive and Assistant web apps are served by your server
+(subdomains or paths, see `docs/deployment.md`) and use the API on their own
+origin. The Assistant fetches the server's key from `/api/assistant/public-key`
+at start-up. Accounts are created from invite links (`/pre-invite/...`) or by
+OIDC sign-in; there is no "create account" link.
+
+## Pass desktop and Authenticator
+
+Build them from leptiq/webclients like upstream (`applications/pass-desktop`:
+`electron-forge make`; `applications/authenticator`: `tauri build`). Neither
+needs `API_ENV`.
+
+- **Pass desktop** asks for the server's domain on first start (and from
+  "Change" on the sign-in screen), reads its discovery document in the main
+  process, and signs in through the server's account app. Accounts on several
+  servers are kept apart: sessions, settings, biometric keys and the local
+  database are namespaced by server. The Proton certificate pins are gone;
+  certificates the operating system does not trust are refused.
+- **Authenticator** asks for the domain when you turn on sync. It holds one
+  account at a time; each server and user gets its own local database, and
+  codes added while signed out stay in the signed-out one.
+- **Updates** come from Leptiq's GitHub releases (`pass-desktop-updates` and
+  `authenticator-updates` releases hold the update manifests). The
+  Authenticator's Tauri updater key is still Proton's: replace `pubkey` in
+  `src-tauri/tauri.conf.json` with your own minisign key before shipping
+  auto-updates.
 
 ## Android
 
@@ -75,8 +107,14 @@ App Store builds always use Proton's servers.
 
 ## SRP modulus
 
-Clients only accept an SRP modulus signed with Proton's modulus key. By default
+Clients accept an SRP modulus signed with Proton's modulus key. By default
 leptiq serves the modulus Proton already published and signed. It is a public
-2048-bit safe prime, so reusing it costs no security, and no client needs a
-patch for it. To use your own, set `srp_modulus_file` to a clearsigned modulus
-and replace the modulus public key in your client builds.
+2048-bit safe prime, so reusing it costs no security, and nothing needs
+trusting.
+
+To use your own, set `srp_modulus_file` to a clearsigned modulus and
+`srp_modulus_key_file` to the public key that signed it (leptiq checks the
+signature at start-up). Discovery publishes the key; the extension and the
+desktop apps show its fingerprint when the server is added, and the web apps
+ask once in each browser. Publish the fingerprint (`gpg --fingerprint`) so
+users can compare it.
