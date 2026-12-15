@@ -55,6 +55,8 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/v4/sessions/forks/{selector}", get(forks::pull))
         .route("/auth/sessions/forks/{selector}", get(forks::pull))
         .route("/core/v4/users/unlock", put(login::unlock_password_scope))
+        // Newer account apps unlock 2FA and password changes here; same proof and scope.
+        .route("/core/v4/users/password", put(login::unlock_password_scope))
         // OIDC sign-in (browser navigations, see `oidc`).
         .route("/auth/sso/callback", get(oidc::callback))
         .route("/auth/sso/{token}", get(oidc::start))

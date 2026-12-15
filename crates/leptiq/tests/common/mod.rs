@@ -223,6 +223,11 @@ impl Client {
 
     /// Re-proves the password to obtain the `password` scope.
     pub async fn unlock(&self) {
+        self.unlock_at("core/v4/users/unlock").await;
+    }
+
+    /// [`Self::unlock`] through another unlock endpoint.
+    pub async fn unlock_at(&self, path: &str) {
         let info = self
             .post("core/v4/auth/info", json!({ "Username": self.username }))
             .await;
@@ -238,7 +243,7 @@ impl Client {
         .unwrap();
         let proofs: proton_srp::SRPProofB64 = auth.generate_proofs().unwrap().into();
         self.put(
-            "core/v4/users/unlock",
+            path,
             json!({ "ClientEphemeral": proofs.client_ephemeral, "ClientProof": proofs.client_proof, "SRPSession": info["SRPSession"] }),
         )
         .await;
