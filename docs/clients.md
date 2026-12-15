@@ -32,7 +32,16 @@ Authenticator first ask for the **domain** of the Leptiq server. They read
    the session to the client.
 
 Only HTTPS is used. For a server with a self-signed certificate, install its CA
-in the operating system's (or browser's) trust store first.
+first, where each client looks for it:
+
+| Client | Trust store |
+|---|---|
+| Browser extension, web apps | The browser's (Chrome/Chromium on Linux: the NSS database, `certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n leptiq -i ca.crt`; Firefox: its own certificate manager, or `security.enterprise_roots.enabled`) |
+| Pass desktop | Windows/macOS: the system store. Linux: the NSS database, as for Chromium |
+| Authenticator | The system store (`/etc/ssl/certs`; on Arch `trust anchor ca.crt`, on Debian/Ubuntu `update-ca-certificates`) |
+
+Without it the clients report the server as unreachable (Pass desktop shows
+"No network connection").
 
 A client can hold accounts on several servers. One is active at a time; each
 account's local data is kept apart, keyed by server and user.
