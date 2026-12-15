@@ -242,6 +242,22 @@ pub async fn verify_login(state: &AppState, user_id: &str, payload: &Value) -> A
     Ok(true)
 }
 
+/// Removes the credProtect request webauthn-rs adds for security keys.
+/// Chromium refuses `credentialProtectionPolicy: userVerificationRequired`
+/// with a non-discoverable credential ("Requested protection policy is
+/// inconsistent"), so registration failed in Chrome before the key was even
+/// asked. The policy is not enforced (`enforceCredentialProtectionPolicy:
+/// false`), so the server does not depend on it.
+fn drop_cred_protect(options: &mut Value) {
+    if let Some(ext) = options
+        .pointer_mut("/publicKey/extensions")
+        .and_then(Value::as_object_mut)
+    {
+        ext.remove("credentialProtectionPolicy");
+        ext.remove("enforceCredentialProtectionPolicy");
+    }
+}
+
 /// `GET core/v4/settings/2fa/register`: registration options.
 pub async fn register_options(
     State(state): State<AppState>,
@@ -267,7 +283,8 @@ pub async fn register_options(
             None,
         )
         .map_err(ApiError::internal)?;
-    let options = to_proton(serde_json::to_value(&ccr)?);
+    let mut options = to_proton(serde_json::to_value(&ccr)?);
+    drop_cred_protect(&mut options);
     save_state(
         &state,
         &challenge_key(&options)?,

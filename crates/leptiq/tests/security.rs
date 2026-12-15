@@ -55,6 +55,12 @@ async fn totp_two_factor_login() {
     // FIDO2 registration options are served in Proton's format.
     let opts = c2.get("core/v4/settings/2fa/register").await;
     assert!(opts["RegistrationOptions"]["publicKey"]["challenge"].is_array());
+    // No credProtect request: Chromium refuses it for non-discoverable keys.
+    assert!(
+        opts["RegistrationOptions"]["publicKey"]["extensions"]
+            .get("credentialProtectionPolicy")
+            .is_none()
+    );
 }
 
 #[tokio::test]
