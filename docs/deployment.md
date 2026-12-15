@@ -28,11 +28,14 @@ root, where the apps live. The apps then share one origin: they share the
 signed-in session, and any of them can read the others' data in the browser,
 so a flaw in one app exposes all of them. Prefer subdomains when you can.
 
-The account app's sign-in forms load an iframe from
+The account app's sign-in and signup forms load an iframe from
 `account-api.<domain>/challenge/v4/html` (Proton's bot detection; it also draws
 the username field). leptiq serves a stand-in that draws the fields and
 reports an empty fingerprint. Without that host the forms wait for the frame
-to time out (about a minute) and the username field is missing.
+to time out (about a minute) and the username field is missing. In the path
+layout the apps load it from their own host instead
+(`leptiq.example.com/api/challenge/v4/html`), so no `account-api` host is
+needed.
 
 ## Server discovery
 

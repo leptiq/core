@@ -168,19 +168,26 @@ pub fn build_router(state: AppState) -> Router {
             crate::auth::oidc::reauth_middleware,
         ))
         .layer(middleware::from_fn_with_state(state.clone(), app_version));
-    // Proton's anti-abuse challenge iframe (served on `account-api.<domain>`);
+    // Proton's anti-abuse challenge iframe (served on `account-api.<domain>`,
+    // or below the base paths);
     // loaded by a plain iframe, so it is outside the app-version check.
     // Server discovery, at the host root like every `.well-known` path.
     let mut router = Router::new().route(crate::discovery::PATH, get(crate::discovery::discovery));
-    router = router.route(
-        "/challenge/v4/html",
-        get(|| async {
-            (
-                [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                include_str!("challenge.html"),
-            )
-        }),
-    );
+    let challenge = get(|| async {
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            include_str!("challenge.html"),
+        )
+    });
+    router = router.route("/challenge/v4/html", challenge.clone());
+    // In the path layout the apps load it from their own host, below the API's
+    // base path (`/api/challenge/v4/html`): there is no `account-api` host.
+    for base in &state.config.base_paths {
+        let base = base.trim_end_matches('/');
+        if !base.is_empty() {
+            router = router.route(&format!("{base}/challenge/v4/html"), challenge.clone());
+        }
+    }
     // The Leptiq mark, for browsers that open the server directly.
     let favicon = get(|| async {
         (

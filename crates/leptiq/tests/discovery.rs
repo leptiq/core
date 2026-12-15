@@ -66,6 +66,25 @@ async fn path_layout() {
     assert_eq!(doc["Apps"]["drive"], "https://files.example.test");
 }
 
+/// In the path layout the account app loads its challenge frame from its own
+/// host, below the API (`/api/challenge/v4/html`), without an app version.
+#[tokio::test]
+async fn challenge_frame_below_the_api() {
+    let server = server_with(|c| {
+        c.layout = leptiq_core::config::AppLayout::Path;
+        c.base_paths = vec!["/api".into()];
+    })
+    .await;
+    for url in [
+        format!("{}/challenge/v4/html", server.base),
+        format!("{}/challenge/v4/html", root(&server)),
+    ] {
+        let resp = reqwest::get(&url).await.unwrap();
+        assert_eq!(resp.status(), 200, "{url}");
+        assert!(resp.text().await.unwrap().contains("<html"), "{url}");
+    }
+}
+
 /// POSTs a signup with `invite_headers` and returns the response body.
 async fn try_signup(server: &TestServer, name: &str, invite: Option<&str>) -> Value {
     let c = Client::new(server);
